@@ -1,26 +1,33 @@
 'use client'
 
-import { getCounterProgram, getCounterProgramId } from '@project/anchor'
+import { getCrudProgram, getCrudProgramId } from '@project/anchor'
 import { useConnection } from '@solana/wallet-adapter-react'
-import { Cluster, Keypair, PublicKey } from '@solana/web3.js'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { Cluster , PublicKey, SystemProgram } from '@solana/web3.js'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { useCluster } from '../cluster/cluster-data-access'
 import { useAnchorProvider } from '../solana/solana-provider'
 import { useTransactionToast } from '../use-transaction-toast'
 import { toast } from 'sonner'
 
+
+interface createEntryArgs {
+  title: string
+  message: string
+  owner: PublicKey
+}
+
 export function useCounterProgram() {
   const { connection } = useConnection()
   const { cluster } = useCluster()
   const transactionToast = useTransactionToast()
   const provider = useAnchorProvider()
-  const programId = useMemo(() => getCounterProgramId(cluster.network as Cluster), [cluster])
-  const program = useMemo(() => getCounterProgram(provider, programId), [provider, programId])
+  const programId = useMemo(() => getCrudProgramId(cluster.network as Cluster), [cluster])
+  const program = useMemo(() => getCrudProgram(provider, programId), [provider, programId])
 
   const accounts = useQuery({
     queryKey: ['counter', 'all', { cluster }],
-    queryFn: () => program.account.counter.all(),
+    queryFn: () => program.account.journalEntryState.all(),
   })
 
   const getProgramAccount = useQuery({
@@ -28,79 +35,78 @@ export function useCounterProgram() {
     queryFn: () => connection.getParsedAccountInfo(programId),
   })
 
-  const initialize = useMutation({
-    mutationKey: ['counter', 'initialize', { cluster }],
-    mutationFn: (keypair: Keypair) =>
-      program.methods.initialize().accounts({ counter: keypair.publicKey }).signers([keypair]).rpc(),
-    onSuccess: async (signature) => {
-      transactionToast(signature)
-      await accounts.refetch()
-    },
-    onError: () => {
-      toast.error('Failed to initialize account')
-    },
-  })
+  const createEntry=useMutation<string,Error,createEntryArgs>({
+  mutationKey:['journalEntry','create',{cluster}],
+  mutationFn:async({title,message,owner})=>{
+    return program.methods.createJournalEntry(title,message).rpc()
+  },
+  onSuccess:(signature)=>{
+    transactionToast(signature);
+     accounts.refetch()
+  },
+  onError:(error)=>{
+    toast.error(error.message);
+  }
+})
+ 
 
   return {
     program,
     programId,
     accounts,
     getProgramAccount,
-    initialize,
+    createEntry
   }
 }
 
 export function useCounterProgramAccount({ account }: { account: PublicKey }) {
   const { cluster } = useCluster()
   const transactionToast = useTransactionToast()
-  const { program, accounts } = useCounterProgram()
+  const { program, accounts, programId } = useCounterProgram()
+  const provider = useAnchorProvider()
+  const queryClient = useQueryClient()
 
   const accountQuery = useQuery({
     queryKey: ['counter', 'fetch', { cluster, account }],
-    queryFn: () => program.account.counter.fetch(account),
+    queryFn: () => program.account.journalEntryState.fetch(account),
   })
 
-  const closeMutation = useMutation({
-    mutationKey: ['counter', 'close', { cluster, account }],
-    mutationFn: () => program.methods.close().accounts({ counter: account }).rpc(),
-    onSuccess: async (tx) => {
-      transactionToast(tx)
-      await accounts.refetch()
+
+
+  const updateEntry= useMutation<string,Error,createEntryArgs>({
+    mutationKey: ['journalEntry', 'update', { cluster }],
+    mutationFn: async ({ message, title }) => {
+      return program.methods.updateEntry( title,message).rpc()
     },
+    onSuccess: (signature) => {
+      transactionToast(signature)
+       accounts.refetch()
+    },
+    onError: (error) => {
+      toast.error(error.message)
+    }
   })
 
-  const decrementMutation = useMutation({
-    mutationKey: ['counter', 'decrement', { cluster, account }],
-    mutationFn: () => program.methods.decrement().accounts({ counter: account }).rpc(),
-    onSuccess: async (tx) => {
-      transactionToast(tx)
-      await accountQuery.refetch()
+  const deleteEntry = useMutation({
+    mutationKey: ['journalEntry', 'delete', { cluster }],
+    mutationFn: async (title: string) => {
+      return program.methods.deleteEntry(title).rpc()
     },
-  })
-
-  const incrementMutation = useMutation({
-    mutationKey: ['counter', 'increment', { cluster, account }],
-    mutationFn: () => program.methods.increment().accounts({ counter: account }).rpc(),
-    onSuccess: async (tx) => {
-      transactionToast(tx)
-      await accountQuery.refetch()
+    onSuccess: (signature) => {
+      transactionToast(signature)
+      // Invalidate and refetch multiple queries
+      queryClient.invalidateQueries({ queryKey: ['counter', 'all', { cluster }] })
+      queryClient.invalidateQueries({ queryKey: ['counter', 'fetch', { cluster, account }] })
+      accounts.refetch()
     },
-  })
-
-  const setMutation = useMutation({
-    mutationKey: ['counter', 'set', { cluster, account }],
-    mutationFn: (value: number) => program.methods.set(value).accounts({ counter: account }).rpc(),
-    onSuccess: async (tx) => {
-      transactionToast(tx)
-      await accountQuery.refetch()
-    },
+    onError: (error) => {
+      toast.error(error.message)
+    }
   })
 
   return {
     accountQuery,
-    closeMutation,
-    decrementMutation,
-    incrementMutation,
-    setMutation,
+    updateEntry,
+    deleteEntry
   }
 }
